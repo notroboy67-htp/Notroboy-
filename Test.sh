@@ -2,136 +2,74 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-REPO="https://github.com/notroboy67-htp/NRB.git"
-DIR="/opt/NRB"
-PORT="5000"
+APP_DIR="${1:-$PWD}"
+cd "$APP_DIR"
 
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-NC='\033[0m'
+echo "======================================"
+echo "       NRB PANEL - PROOT EDITION"
+echo "======================================"
 
-echo "=================================="
-echo "       NRB PANEL INSTALLER"
-echo "=================================="
-
-# Root check
-if [ "$(id -u)" -ne 0 ]; then
-    echo "ERROR: Run this installer as root."
+if [[ ! -f nrb.py ]]; then
+    echo "ERROR: nrb.py not found in $APP_DIR"
+    echo "Place this installer beside nrb.py."
     exit 1
 fi
 
-# Wait for automatic package updates
-echo "[1/8] Checking package manager..."
-for i in $(seq 1 60); do
-    if ! fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then
-        break
-    fi
-    echo "APT is busy. Waiting..."
-    sleep 5
-done
-
-if fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then
-    echo "ERROR: APT is still locked. Try again later."
+if [[ ! -f /etc/os-release ]]; then
+    echo "ERROR: Cannot identify Linux distribution."
     exit 1
 fi
 
-# Install system packages
-echo "[2/8] Installing Python and dependencies..."
+. /etc/os-release
+case "${ID:-}" in
+    ubuntu|debian) ;;
+    *)
+        echo "ERROR: Ubuntu or Debian is required."
+        exit 1
+        ;;
+esac
+
+BACKUP="backups/nrb-backup-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BACKUP"
+cp -a nrb.py "$BACKUP/"
+[[ ! -d templates ]] || cp -a templates "$BACKUP/"
+[[ ! -d static ]] || cp -a static "$BACKUP/"
+[[ ! -f requirements.txt ]] || cp -a requirements.txt "$BACKUP/"
+
+echo "[1/5] Installing system dependencies..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y \
-    git curl wget ca-certificates gnupg \
-    python3 python3-pip python3-venv \
-    build-essential psmisc
+apt-get install -y python3 python3-venv python3-pip \
+    python3-dev build-essential curl git proot debootstrap \
+    ca-certificates
 
-# Clone or update NRB
-echo "[3/8] Downloading NRB..."
-if [ -d "$DIR/.git" ]; then
-    git -C "$DIR" pull --ff-only
+echo "[2/5] Creating Python environment..."
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip wheel
+
+if [[ -f requirements.txt ]]; then
+    echo "[3/5] Installing project requirements..."
+    .venv/bin/python -m pip install -r requirements.txt
 else
-    mkdir -p "$(dirname "$DIR")"
-    git clone "$REPO" "$DIR"
+    echo "[3/5] Installing basic NRB requirements..."
+    .venv/bin/python -m pip install \
+        Flask Flask-Login Flask-SocketIO psutil requests
 fi
 
-cd "$DIR"
+echo "[4/5] Checking Python syntax..."
+.venv/bin/python -m py_compile nrb.py
 
-# Python virtual environment
-echo "[4/8] Creating Python environment..."
-python3 -m venv venv
-source venv/bin/activate
-
-python -m pip install --upgrade pip setuptools wheel
-python -m pip install -r requirements.txt
-
-# Verify Python files
-echo "[5/8] Checking NRB files..."
-python -m py_compile nrb.py
-
-chmod +x start.sh nrb-tool.sh 2>/dev/null || true
-
-# Install Cloudflare
-echo "[6/8] Installing Cloudflare Tunnel..."
-mkdir -p /usr/share/keyrings
-
-curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
-    -o /usr/share/keyrings/cloudflare-main.gpg
-
-echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" \
-    > /etc/apt/sources.list.d/cloudflared.list
-
-apt-get update
-apt-get install -y cloudflared
-
-# Require systemd for persistent service
-echo "[7/8] Configuring Cloudflare..."
-if ! command -v systemctl >/dev/null 2>&1 || \
-   [ "$(ps -p 1 -o comm= | tr -d ' ')" != "systemd" ]; then
-    echo "ERROR: systemd is unavailable."
-    echo "Cloudflared is installed, but cannot be registered as a system service."
-    echo "Use a systemd-enabled Ubuntu/Debian VM."
-    exit 1
-fi
-
-read -rsp "Paste your Cloudflare Tunnel token: " CF_TOKEN
-echo
-
-if [ -z "$CF_TOKEN" ]; then
-    echo "ERROR: Empty Cloudflare token."
-    exit 1
-fi
-
-cloudflared service install "$CF_TOKEN"
-unset CF_TOKEN
-
-systemctl enable cloudflared
-systemctl restart cloudflared
-
-# Start NRB
-echo "[8/8] Starting NRB Panel..."
-cd "$DIR"
-
-if [ -f nrb.pid ] && kill -0 "$(cat nrb.pid)" 2>/dev/null; then
-    echo "NRB is already running."
-else
-    nohup ./start.sh > nrb.log 2>&1 &
-    echo $! > nrb.pid
-fi
-
-sleep 5
+echo "[5/5] Checking PRoot..."
+command -v proot
+proot --version || true
 
 echo
-echo "=================================="
-echo "       NRB INSTALLATION DONE"
-echo "=================================="
-echo "Panel directory: $DIR"
-echo "Panel port: $PORT"
-echo "Cloudflare: $(systemctl is-active cloudflared)"
-echo "Panel log: $DIR/nrb.log"
+echo "======================================"
+echo "NRB backup: $BACKUP"
+echo "Python syntax: OK"
+echo "Dependencies: installed"
+echo "======================================"
 echo
-echo "Check panel:"
-echo "tail -f $DIR/nrb.log"
-echo
-echo "Configure Cloudflare Public Hostname:"
-echo "Type: HTTP"
-echo "Service: http://localhost:$PORT"
-echo "=================================="
+echo "Next: inspect and configure the PRoot application."
+echo "Start manually with:"
+echo "  .venv/bin/python nrb.py"
